@@ -38,6 +38,11 @@ public class MainActivity extends AppCompatActivity {
     private ImageView ivWebImage;
     private Button btnWebSearch;
 
+    //future pushes
+    //git add .
+    //git commit -m "Updated app features"
+    //git push
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
