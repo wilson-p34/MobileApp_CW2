@@ -1,47 +1,62 @@
 package com.example.mobileapp_cw2;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import java.io.InputStream;
-import java.net.URL;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import android.util.TypedValue;
-import android.widget.LinearLayout;
 
 public class MainActivity extends AppCompatActivity {
 
     private AppDatabase db;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(); // Room only
 
+    // Task 2
     private EditText etMealName;
     private TextView tvMessage, tvResult, tvMeals;
     private ImageView ivThumb;
     private Button btnSearch;
+
+    // Task 3
     private EditText etLocalSearch;
     private TextView tvLocalResults;
-    private Button btnLocalSearch;
+
+    // Task 4
     private EditText etWebSearch;
     private TextView tvWebMessage;
     private LinearLayout llWebResults;
     private ImageView ivWebImage;
     private Button btnWebSearch;
 
-    //future pushes
-    //git add .
-    //git commit -m "Updated app features"
-    //git push
+    // ---- state that must survive rotation ----
+    private String thumbUrl;                                  // Task 2 image currently shown
+    private List<MealSummary> webMeals = new ArrayList<>();   // Task 4 titles currently shown
+    private MealSummary selectedWebMeal;                      // Task 4 row last tapped
+    private boolean apiPending, webPending;                   // requests still in flight
+
+    private static final String K_MSG = "msg";
+    private static final String K_RESULT = "result";
+    private static final String K_THUMB = "thumb";
+    private static final String K_LOCAL = "local";
+    private static final String K_WEB_MSG = "webMsg";
+    private static final String K_WEB_TITLES = "webTitles";
+    private static final String K_WEB_THUMBS = "webThumbs";
+    private static final String K_SELECTED = "selected";
+    private static final String K_API_PENDING = "apiPending";
+    private static final String K_WEB_PENDING = "webPending";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -54,27 +69,89 @@ public class MainActivity extends AppCompatActivity {
         tvMeals = findViewById(R.id.tvMeals);
         ivThumb = findViewById(R.id.ivThumb);
         btnSearch = findViewById(R.id.btnSearch);
+
         etLocalSearch = findViewById(R.id.etLocalSearch);
         tvLocalResults = findViewById(R.id.tvLocalResults);
-        btnLocalSearch = findViewById(R.id.btnLocalSearch);
+        Button btnLocalSearch = findViewById(R.id.btnLocalSearch);
+
         etWebSearch = findViewById(R.id.etWebSearch);
         tvWebMessage = findViewById(R.id.tvWebMessage);
         llWebResults = findViewById(R.id.llWebResults);
         ivWebImage = findViewById(R.id.ivWebImage);
         btnWebSearch = findViewById(R.id.btnWebSearch);
 
-        btnWebSearch.setOnClickListener(v -> searchWeb());
-
-        btnLocalSearch.setOnClickListener(v -> searchLocal());
-
         db = AppDatabase.getInstance(this);
 
         btnSearch.setOnClickListener(v -> searchMeal());
+        btnLocalSearch.setOnClickListener(v -> searchLocal());
+        btnWebSearch.setOnClickListener(v -> searchWeb());
 
+        // Seeds on first launch and reloads the saved list after every rotation
         initialiseDatabase();
     }
 
-    // ---------- Task 1: seed the two meals once ----------
+    // ================= Rotation: save and restore =================
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+
+        outState.putString(K_MSG, tvMessage.getText().toString());
+        outState.putString(K_RESULT, tvResult.getText().toString());
+        outState.putString(K_THUMB, thumbUrl);
+        outState.putString(K_LOCAL, tvLocalResults.getText().toString());
+        outState.putString(K_WEB_MSG, tvWebMessage.getText().toString());
+
+        ArrayList<String> titles = new ArrayList<>();
+        ArrayList<String> thumbs = new ArrayList<>();
+        for (MealSummary m : webMeals) {
+            titles.add(m.title);
+            thumbs.add(m.thumb == null ? "" : m.thumb);      // "" stands in for null
+        }
+        outState.putStringArrayList(K_WEB_TITLES, titles);
+        outState.putStringArrayList(K_WEB_THUMBS, thumbs);
+        outState.putInt(K_SELECTED, webMeals.indexOf(selectedWebMeal));   // -1 if none
+
+        outState.putBoolean(K_API_PENDING, apiPending);
+        outState.putBoolean(K_WEB_PENDING, webPending);
+    }
+
+    // Called after onStart(). The EditTexts have already been restored by super.
+    @Override
+    protected void onRestoreInstanceState(Bundle s) {
+        super.onRestoreInstanceState(s);
+
+        // Task 2
+        tvMessage.setText(s.getString(K_MSG, ""));
+        tvResult.setText(s.getString(K_RESULT, ""));
+        String savedThumb = s.getString(K_THUMB);
+        if (savedThumb != null) loadThumb(savedThumb);
+
+        // Task 3
+        tvLocalResults.setText(s.getString(K_LOCAL, ""));
+
+        // Task 4: rebuild the list from the saved titles
+        tvWebMessage.setText(s.getString(K_WEB_MSG, ""));
+        ArrayList<String> titles = s.getStringArrayList(K_WEB_TITLES);
+        ArrayList<String> thumbs = s.getStringArrayList(K_WEB_THUMBS);
+        webMeals = new ArrayList<>();
+        if (titles != null && thumbs != null) {
+            for (int i = 0; i < titles.size(); i++) {
+                String t = thumbs.get(i);
+                webMeals.add(new MealSummary(titles.get(i), t.isEmpty() ? null : t));
+            }
+        }
+        if (!webMeals.isEmpty()) showTitleList(webMeals);
+
+        int sel = s.getInt(K_SELECTED, -1);
+        if (sel >= 0 && sel < webMeals.size()) showMealImage(webMeals.get(sel));
+
+        // Requests cancelled by the rotation are simply run again
+        if (s.getBoolean(K_API_PENDING)) searchMeal();
+        if (s.getBoolean(K_WEB_PENDING)) searchWeb();
+    }
+
+    // ================= Task 1: seed the two meals once =================
     private void initialiseDatabase() {
         executor.execute(() -> {
             if (db.mealDao().count() == 0) {
@@ -98,11 +175,10 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // ---------- Task 2: validate, call API, display, save ----------
+    // ================= Task 2: exact match via Volley, then save =================
     private void searchMeal() {
         String input = etMealName.getText().toString().trim();
 
-        // Input validation
         if (input.isEmpty()) {
             etMealName.setError("Please enter a meal name");
             return;
@@ -115,44 +191,59 @@ public class MainActivity extends AppCompatActivity {
         clearResult();
         tvMessage.setText("Searching...");
         btnSearch.setEnabled(false);
+        apiPending = true;
 
-        executor.execute(() -> {
-            try {
-                Meal meal = MealApi.findExactMeal(input);   // network, background thread
+        MealApi.findExactMeal(this, input, new MealApi.Callback<Meal>() {
+            @Override
+            public void onSuccess(Meal meal) {          // main thread
+                apiPending = false;
 
                 if (meal == null) {
-                    runOnUiThread(() -> {
-                        tvMessage.setText("No exact match found for \"" + input + "\".");
-                        btnSearch.setEnabled(true);
-                    });
+                    tvMessage.setText("No exact match found for \"" + input + "\".");
+                    btnSearch.setEnabled(true);
                     return;
                 }
 
-                // Save to Room (-1 means it was already in the database)
-                long rowId = db.mealDao().insert(meal);
-                String status = (rowId == -1)
-                        ? "Meal already saved in the database."
-                        : "Meal saved to the database.";
+                tvResult.setText(formatMeal(meal));
 
-                Bitmap bitmap = loadBitmap(meal.meal_thumb);
-
-                runOnUiThread(() -> {
-                    tvMessage.setText(status);
-                    tvResult.setText(formatMeal(meal));
-                    if (bitmap != null) {
-                        ivThumb.setImageBitmap(bitmap);
-                        ivThumb.setVisibility(View.VISIBLE);
-                    }
-                    btnSearch.setEnabled(true);
+                // Room must not run on the main thread
+                executor.execute(() -> {
+                    long rowId = db.mealDao().insert(meal);   // -1 = already saved
+                    String status = (rowId == -1)
+                            ? "Meal already saved in the database."
+                            : "Meal saved to the database.";
+                    runOnUiThread(() -> {
+                        tvMessage.setText(status);
+                        btnSearch.setEnabled(true);
+                    });
+                    loadSavedMeals();
                 });
 
-                loadSavedMeals();
+                if (meal.meal_thumb != null) loadThumb(meal.meal_thumb);
+            }
 
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    tvMessage.setText("Could not retrieve meal. Check your internet connection and try again.");
-                    btnSearch.setEnabled(true);
-                });
+            @Override
+            public void onError(String message) {       // main thread
+                apiPending = false;
+                tvMessage.setText(message);
+                btnSearch.setEnabled(true);
+            }
+        });
+    }
+
+    // Thumbnail through Volley's ImageRequest. Also used to rebuild the image after rotation.
+    private void loadThumb(String url) {
+        thumbUrl = url;
+        MealApi.loadImage(this, url, new MealApi.Callback<Bitmap>() {
+            @Override
+            public void onSuccess(Bitmap bitmap) {
+                ivThumb.setImageBitmap(bitmap);
+                ivThumb.setVisibility(View.VISIBLE);
+            }
+
+            @Override
+            public void onError(String message) {
+                // the details are still shown, just no picture
             }
         });
     }
@@ -170,7 +261,31 @@ public class MainActivity extends AppCompatActivity {
                 + "Ingredient4: " + orNone(m.ingredient4);
     }
 
-    // ---------- Task 3: local substring search ----------
+    private String orNone(String s) {
+        return (s == null || s.isEmpty()) ? "None" : s;
+    }
+
+    private void clearResult() {
+        tvResult.setText("");
+        thumbUrl = null;
+        ivThumb.setImageDrawable(null);
+        ivThumb.setVisibility(View.GONE);
+    }
+
+    // Runs on the Room executor thread, posts to the UI
+    private void loadSavedMeals() {
+        List<Meal> meals = db.mealDao().getAll();
+
+        StringBuilder sb = new StringBuilder();
+        for (Meal m : meals) {
+            sb.append(m.id).append(". ").append(m.meal_name)
+                    .append(" (").append(orNone(m.category)).append(", ")
+                    .append(orNone(m.area)).append(")\n");
+        }
+        runOnUiThread(() -> tvMeals.setText(sb.toString()));
+    }
+
+    // ================= Task 3: local substring search (Room, no Volley) =================
     private void searchLocal() {
         String input = etLocalSearch.getText().toString().trim();
 
@@ -195,50 +310,18 @@ public class MainActivity extends AppCompatActivity {
                 }
                 text = sb.toString();
             }
-
             runOnUiThread(() -> tvLocalResults.setText(text));
         });
     }
 
     // Make user-typed % and _ behave as plain characters inside LIKE
-    private String escapeLike(String s) {
+    static String escapeLike(String s) {
         return s.replace("\\", "\\\\")
                 .replace("%", "\\%")
                 .replace("_", "\\_");
     }
 
-    private String orNone(String s) {
-        return (s == null || s.isEmpty()) ? "None" : s;
-    }
-
-    private Bitmap loadBitmap(String urlString) {
-        if (urlString == null) return null;
-        try (InputStream in = new URL(urlString).openStream()) {
-            return BitmapFactory.decodeStream(in);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private void clearResult() {
-        tvResult.setText("");
-        ivThumb.setImageDrawable(null);
-        ivThumb.setVisibility(View.GONE);
-    }
-
-    // Runs on the background thread, posts to the UI
-    private void loadSavedMeals() {
-        List<Meal> meals = db.mealDao().getAll();
-
-        StringBuilder sb = new StringBuilder();
-        for (Meal m : meals) {
-            sb.append(m.id).append(". ").append(m.meal_name)
-                    .append(" (").append(orNone(m.category)).append(", ")
-                    .append(orNone(m.area)).append(")\n");
-        }
-        runOnUiThread(() -> tvMeals.setText(sb.toString()));
-    }
-    // ---------- Task 4: substring search on the web service ----------
+    // ================= Task 4: web search via Volley, first five =================
     private void searchWeb() {
         String input = etWebSearch.getText().toString().trim();
 
@@ -247,56 +330,68 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        // Reset previous results
         llWebResults.removeAllViews();
         ivWebImage.setImageDrawable(null);
         ivWebImage.setVisibility(View.GONE);
+        webMeals = new ArrayList<>();
+        selectedWebMeal = null;
         tvWebMessage.setText("Searching...");
         btnWebSearch.setEnabled(false);
+        webPending = true;
 
-        executor.execute(() -> {
-            try {
-                List<MealSummary> meals = MealApi.searchMeals(input, 5);
+        MealApi.searchMeals(this, input, 5, new MealApi.Callback<List<MealSummary>>() {
+            @Override
+            public void onSuccess(List<MealSummary> meals) {   // main thread
+                webPending = false;
+                btnWebSearch.setEnabled(true);
+                if (meals.isEmpty()) {
+                    tvWebMessage.setText("No meals found matching \"" + input + "\".");
+                } else {
+                    webMeals = meals;
+                    tvWebMessage.setText("Tap a meal to see its image:");
+                    showTitleList(meals);
+                }
+            }
 
-                runOnUiThread(() -> {
-                    btnWebSearch.setEnabled(true);
-                    if (meals.isEmpty()) {
-                        tvWebMessage.setText("No meals found matching \"" + input + "\".");
-                    } else {
-                        tvWebMessage.setText("Tap a meal to see its image:");
-                        showTitleList(meals);
-                    }
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    btnWebSearch.setEnabled(true);
-                    tvWebMessage.setText("Could not reach the Meal API. Check your connection and try again.");
-                });
+            @Override
+            public void onError(String message) {
+                webPending = false;
+                btnWebSearch.setEnabled(true);
+                tvWebMessage.setText(message);
             }
         });
     }
 
-    // Build one clickable row per meal, dynamically
+    // One clickable row per meal, built at runtime
     private void showTitleList(List<MealSummary> meals) {
         llWebResults.removeAllViews();
 
         TypedValue tv = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+        float d = getResources().getDisplayMetrics().density;
 
         for (MealSummary meal : meals) {
             TextView row = new TextView(this);
             row.setText(meal.title);
             row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            row.setPadding(16, 24, 16, 24);
-            row.setBackgroundResource(tv.resourceId);   // ripple feedback on tap
+            row.setTextColor(Color.parseColor("#005F5F"));
+            row.setPadding((int) (16 * d), (int) (14 * d), (int) (16 * d), (int) (14 * d));
+            row.setBackgroundResource(tv.resourceId);      // ripple on tap
             row.setClickable(true);
             row.setOnClickListener(v -> showMealImage(meal));
-            llWebResults.addView(row);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = (int) (4 * d);
+            llWebResults.addView(row, lp);
         }
     }
 
-    // Download the thumbnail on the background thread, show it on the UI thread
+    // Volley ImageRequest downloads and decodes off the main thread
     private void showMealImage(MealSummary meal) {
+        selectedWebMeal = meal;                 // remembered for rotation
+
         if (meal.thumb == null) {
             ivWebImage.setVisibility(View.GONE);
             tvWebMessage.setText("No image available for " + meal.title + ".");
@@ -305,25 +400,26 @@ public class MainActivity extends AppCompatActivity {
 
         tvWebMessage.setText("Loading image for " + meal.title + "...");
 
-        executor.execute(() -> {
-            Bitmap bitmap = loadBitmap(meal.thumb);
+        MealApi.loadImage(this, meal.thumb, new MealApi.Callback<Bitmap>() {
+            @Override
+            public void onSuccess(Bitmap bitmap) {
+                ivWebImage.setImageBitmap(bitmap);
+                ivWebImage.setVisibility(View.VISIBLE);
+                tvWebMessage.setText(meal.title);
+            }
 
-            runOnUiThread(() -> {
-                if (bitmap != null) {
-                    ivWebImage.setImageBitmap(bitmap);
-                    ivWebImage.setVisibility(View.VISIBLE);
-                    tvWebMessage.setText(meal.title);
-                } else {
-                    ivWebImage.setVisibility(View.GONE);
-                    tvWebMessage.setText("Could not load the image for " + meal.title + ".");
-                }
-            });
+            @Override
+            public void onError(String message) {
+                ivWebImage.setVisibility(View.GONE);
+                tvWebMessage.setText("Could not load the image for " + meal.title + ". " + message);
+            }
         });
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        VolleySingleton.getInstance(this).cancelAll();   // stop callbacks into a dead screen
         executor.shutdown();
     }
 }
